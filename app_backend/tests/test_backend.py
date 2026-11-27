@@ -8,7 +8,9 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
+import zipfile
 import tempfile
 import threading
 import time
@@ -187,6 +189,10 @@ class ErrorLog(TempDataDir):
 
 # --- 1.9 verify what we download ---
 class FakeResponse(io.BytesIO):
+    @property
+    def headers(self):
+        return {"Content-Length": str(len(self.getvalue()))}
+
     def __enter__(self):
         return self
 
@@ -311,6 +317,143 @@ class SingleInstance(TempDataDir):
             k32 = b._kernel32()
             for h in b._instance_handles:
                 k32.CloseHandle(h)
+
+
+# --- first-start setup and the daily yt-dlp update ---
+class Setup(TempDataDir):
+    def setUp(self):
+        super().setUp()
+        self.patches += [mock.patch.object(b, 'YTDLP_EXE', os.path.join(self.tmp, 'yt-dlp.exe')),
+                         mock.patch.object(b, 'FFMPEG_EXE', os.path.join(self.tmp, 'ffmpeg.exe'))]
+        for p in self.patches[-2:]:
+            p.start()
+
+    def test_missing_tools_fail_with_a_reason(self):
+        with mock.patch.object(b, 'initialize_assets'):
+            b.run_setup()
+        self.assertEqual(b.setup_state["state"], "failed")
+        self.assertIn("yt-dlp and FFmpeg could not be downloaded", b.setup_state["error"])
+
+    def test_ready_once_the_tools_are_there(self):
+        for exe in (b.YTDLP_EXE, b.FFMPEG_EXE):
+            open(exe, 'w').close()
+        with mock.patch.object(b, 'initialize_assets'), mock.patch.object(b, 'update_ytdlp_if_due') as upd:
+            b.run_setup()
+        self.assertEqual(b.setup_state["state"], "ready")
+        upd.assert_called_once()
+
+    def test_downloads_wait_for_setup(self):
+        b.setup_state.update(state="working")
+        c = b.app.test_client()
+        r = c.post('/api/download', json={"url": "https://x"}, environ_base={'REMOTE_ADDR': '127.0.0.1'}).get_json()
+        self.assertEqual(r, {"success": False, "error": b.SETUP_NOT_READY})
+        b.setup_state.update(state="ready")
+
+    def test_ytdlp_updates_at_most_once_a_day(self):
+        ok = mock.Mock(returncode=0, stdout="Updated yt-dlp to stable@2026.11.23", stderr="")
+        with mock.patch.object(b.subprocess, 'run', return_value=ok) as run:
+            self.assertTrue(b.update_ytdlp_if_due(now=time.time()))
+            self.assertFalse(b.update_ytdlp_if_due(now=time.time() + 3600))       # an hour later: skipped
+            self.assertTrue(b.update_ytdlp_if_due(now=time.time() + 25 * 3600))   # next day: runs again
+        self.assertEqual(run.call_count, 2)
+        self.assertIn("yt-dlp: Updated yt-dlp", b.app_logs[0])
+
+    def test_failed_ytdlp_update_is_retried_next_start(self):
+        bad = mock.Mock(returncode=1, stdout="", stderr="ERROR: Unable to connect")
+        with mock.patch.object(b.subprocess, 'run', return_value=bad):
+            b.update_ytdlp_if_due()
+        self.assertFalse(os.path.exists(os.path.join(b.TOOLS_DIR, ".ytdlp-update-check")))
+        self.assertIn("Unable to connect", self.errors_log())
+
+
+# --- quiet app updates (SmartNotes / MacroMaster recipe) ---
+class QuietUpdates(TempDataDir):
+    def setUp(self):
+        super().setUp()
+        self.app_dir = os.path.join(self.tmp, 'app')
+        os.makedirs(self.app_dir)
+        more = [mock.patch.object(b, 'IS_FROZEN', True), mock.patch.object(b, 'APP_FOLDER', self.app_dir),
+                mock.patch.object(b, 'UPDATE_ROOT', os.path.join(self.tmp, 'update')),
+                mock.patch.object(b, 'CURRENT_VERSION', 'v1.1.0')]
+        for p in more:
+            p.start()
+        self.patches += more
+        b.staged_update.clear()
+
+    def tearDown(self):
+        b.staged_update.clear()
+        super().tearDown()
+
+    def release_zip(self, with_exe=True, evil=False):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, 'w') as z:
+            if with_exe:
+                z.writestr("LevisDownloader.exe", b"MZ new version")
+            z.writestr("_internal/web/index.html", "<html>new</html>")
+            if evil:
+                z.writestr("../outside.txt", "nope")
+        return buf.getvalue()
+
+    def serve(self, tag, payload, digest=None):
+        digest = digest if digest is not None else "sha256:" + hashlib.sha256(payload).hexdigest()
+        release = {"tag_name": tag, "assets": [{"name": b.APP_ZIP_NAME, "browser_download_url": "https://example.invalid/z.zip", "digest": digest}]}
+
+        def urlopen(req, timeout=None):
+            url = req.full_url if hasattr(req, 'full_url') else req
+            return FakeResponse(json.dumps(release).encode() if "api.github.com" in url else payload)
+        return mock.patch.object(b.urllib.request, 'urlopen', urlopen)
+
+    def test_newer_release_is_downloaded_checked_and_unpacked(self):
+        with self.serve("v1.2.0", self.release_zip()):
+            self.assertTrue(b.stage_app_update())
+        self.assertEqual(b.staged_update["version"], "v1.2.0")
+        self.assertTrue(os.path.isfile(os.path.join(b.staged_update["folder"], "LevisDownloader.exe")))
+
+    def test_nothing_happens_for_the_same_version_dev_builds_or_when_switched_off(self):
+        with self.serve("v1.1.0", self.release_zip()):
+            self.assertFalse(b.stage_app_update())
+        with self.serve("v1.2.0", self.release_zip()), mock.patch.object(b, 'IS_FROZEN', False):
+            self.assertFalse(b.stage_app_update())
+        b.update_settings({"autoUpdate": False})
+        with self.serve("v1.2.0", self.release_zip()):
+            self.assertFalse(b.stage_app_update())
+        self.assertEqual(b.staged_update, {})
+
+    def test_wrong_checksum_or_missing_exe_installs_nothing(self):
+        with self.serve("v1.2.0", self.release_zip(), digest="sha256:" + "0" * 64):
+            with self.assertRaises(RuntimeError):
+                b.stage_app_update()
+        with self.serve("v1.2.0", self.release_zip(with_exe=False)):
+            with self.assertRaises(RuntimeError):
+                b.stage_app_update()
+        self.assertEqual(b.staged_update, {})
+
+    def test_zip_with_paths_outside_the_folder_is_refused(self):
+        with self.serve("v1.2.0", self.release_zip(evil=True)):
+            with self.assertRaises(RuntimeError):
+                b.stage_app_update()
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, 'update', 'outside.txt')))
+
+    @unittest.skipUnless(os.name == 'nt', "Windows only")
+    def test_installer_copies_the_new_files_after_the_app_exits(self):
+        with open(os.path.join(self.app_dir, "LevisDownloader.exe"), 'wb') as f:
+            f.write(b"MZ old version")
+        with self.serve("v1.2.0", self.release_zip()):
+            b.stage_app_update()
+        stand_in = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(3)"])  # plays the running app
+        self.assertTrue(b.install_staged_update_on_exit(pid=stand_in.pid))
+        time.sleep(1.5)
+        self.assertEqual(read_bytes(os.path.join(self.app_dir, "LevisDownloader.exe")), b"MZ old version",
+                         "files were replaced while the app was still running")
+        stand_in.wait()
+        deadline = time.time() + 15
+        while time.time() < deadline and read_bytes(os.path.join(self.app_dir, "LevisDownloader.exe")) != b"MZ new version":
+            time.sleep(0.5)
+        self.assertEqual(read_bytes(os.path.join(self.app_dir, "LevisDownloader.exe")), b"MZ new version")
+        self.assertTrue(os.path.isfile(os.path.join(self.app_dir, "_internal", "web", "index.html")))
+        while time.time() < deadline and os.path.exists(os.path.join(self.tmp, 'update')):
+            time.sleep(0.5)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, 'update')), "the download wasn't cleaned up")
 
 
 # --- smaller pure functions ---

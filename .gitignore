@@ -40,3 +40,6 @@ Thumbs.db
 *.cookies
 _cookie_sync_*
 
+
+# Built UI copied in by build.bat
+app_backend/web/

@@ -18,6 +18,16 @@ if %errorlevel% neq 0 (
     exit /b 1
 )
 
+if not exist "app_backend\web\index.html" (
+    echo [*] Building the UI once ^(app_backend\web is missing^)...
+    set "PATH=C:\Program Files\nodejs;%PATH%"
+    pushd app_frontend\youtube-downloader
+    call npm.cmd install --no-audit --no-fund >nul
+    call npm.cmd run build
+    popd
+    xcopy /E /Y /I /Q "app_frontend\youtube-downloader\dist\*" "app_backend\web\" >nul
+)
+
 echo [*] Launching Levi's Downloader Backend...
 cd app_backend
 python backend.py

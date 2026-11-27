@@ -73,16 +73,26 @@ All future releases and updates for this project **MUST** adhere to the **Semant
   - Real-time directory display with 1-click "Open in Windows Explorer" and "Browse/Change" dialog.
   - Persisted destination directory synchronization across all engine recording processes.
 
-- [ ] **Tools: download on first start instead of bundling** (decided 2026-11-25)
+- [x] **Tools: download on first start instead of bundling** (decided 2026-11-25, done 2026-11-27, see the changelog)
   - *Why*: ffmpeg.exe and ffprobe.exe are ~159 MB each, yt-dlp.exe 17 MB. Bundled into the one-file exe that is ~340 MB, unpacked to a temp folder on **every** launch, and the bundled yt-dlp is already outdated when people install it. The app needs internet to download videos anyway, so first-start downloads cost nothing. Keep only `aria2c.exe` (5 MB) bundled.
   - *Today*: the spec bundles whatever is in `app_backend/tools/` on the building PC. On a fresh checkout that is only `aria2c.exe`, so a **main** build ships without yt-dlp/FFmpeg and is broken (main never downloads tools; dev does, with a SHA-256 check).
-  - [ ] **First-run progress in the app**: open the window immediately and show "Setting up: downloading FFmpeg 45%" instead of downloading before the window appears (the ~200 MB FFmpeg zip currently blocks startup with no feedback). Backend: run `initialize_assets()` in a background thread, expose its progress (e.g. `/api/setup_status`), block downloads until yt-dlp is ready.
-  - [ ] **Port the verified first-run download to main**: `download_verified()` (GitHub per-asset SHA-256 digest, falling back to the release's `SHA2-256SUMS` / `checksums.sha256`), so main builds stop depending on exes copied in by hand.
-  - [ ] **Build check in `build.bat`**: warn if `app_backend\tools\aria2c.exe` is missing, and refuse (or remove) large leftovers such as `ffmpeg.exe` / `ffprobe.exe` / `yt-dlp.exe` in `app_backend\tools\` so they don't get bundled by accident.
+  - [x] **First-run progress in the app**: open the window immediately and show "Setting up: downloading FFmpeg 45%" instead of downloading before the window appears (the ~200 MB FFmpeg zip currently blocks startup with no feedback). Backend: run `initialize_assets()` in a background thread, expose its progress (e.g. `/api/setup_status`), block downloads until yt-dlp is ready.
+  - [x] **Port the verified first-run download to main** (no longer needed: main and dev are one codebase now): `download_verified()` (GitHub per-asset SHA-256 digest, falling back to the release's `SHA2-256SUMS` / `checksums.sha256`), so main builds stop depending on exes copied in by hand.
+  - [x] **Build check in `build.bat`**: warn if `app_backend\tools\aria2c.exe` is missing, and refuse (or remove) large leftovers such as `ffmpeg.exe` / `ffprobe.exe` / `yt-dlp.exe` in `app_backend\tools\` so they don't get bundled by accident.
 
 ---
 
 ## 📜 Release History & Changelog
+
+### **v1.1.0-dev** (2026-11-27) - *One codebase, Simple mode, folder build, quiet updates*
+- **One codebase**: `main` was merged into `dev` (`-s ours`: everything on main was already covered). From now on `dev` is where work happens and `main` is the released state; releasing = moving `main` forward to `dev`.
+- **Simple mode** (Settings, on by default): just the downloader (link, MP3 / MP4 / WAV, quality, playlists). Off brings back the Live recorder, the GIF studio and the extra download options. Stored as `simpleMode`.
+- **Folder build instead of one exe** (`app_backend/LevisDownloader.spec`, PyInstaller one-dir): `LevisDownloader.exe` + `_internal\`. Nothing is unpacked to a temp folder on every start. The zip is always `release\LevisDownloader-win-x64.zip` (~12 MB), so `releases/latest/download/LevisDownloader-win-x64.zip` never goes stale.
+- **Why the old zips grew ~100 MB per release**: `build.bat` copied the UI into `app_backend\dist`, which is also where PyInstaller put the finished exe, and the old spec bundled all of `dist`. Every build packed the previous exe. The UI now goes to `app_backend\web`, the build output to `release\`.
+- **First start**: the window opens right away; yt-dlp and FFmpeg are downloaded in the background (SHA-256-checked) with a progress card; downloads wait until they're ready, and a failed setup offers *Try again*. Only aria2c ships with the app.
+- **Quiet updates** (same recipe as SmartNotes and MacroMaster): 30 s after start and every 6 hours the app looks at the latest release; a newer `LevisDownloader-win-x64.zip` is downloaded, checked against GitHub's SHA-256 and unpacked. When the window is closed, a hidden script waits for the app to end and copies the new files over the app folder. yt-dlp updates itself once a day before downloads are allowed. No update notice, no badge, no Update button any more; *Automatic updates* can be switched off in Settings. Runs from source never update themselves.
+- **Tests**: 37 (new: setup, daily yt-dlp update, staging a release, bad checksum / missing exe / unsafe zip paths, and the real install script copying files only after a stand-in process ends).
+- **Checked**: a real `build.bat` build; the built app starts, serves the UI, reports setup ready and closes. **Not checked**: a real update from one published release to the next (needs two releases), and a first start on a PC without the tools.
 
 ### **v1.1.0-dev** (2026-11-25) - *UI cleanup: dialogs, notices, Log and Update screens*
 - **Shared pieces**: one `Modal` (Esc / click outside closes it, rendered on `<body>` so it covers the whole window), one `Toast`, one `SideNavButton`, one `CornerButton`.

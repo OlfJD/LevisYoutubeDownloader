@@ -14,18 +14,27 @@ import ctypes
 import functools
 import traceback
 import webbrowser
+import tempfile
 from datetime import datetime
 from flask import Flask, request, jsonify, send_from_directory, abort
 import ipaddress
 import webview
 
-# --- STANDALONE PORTABLE PATHS ---
-if getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS'):
-    UI_DIR = sys._MEIPASS  # PyInstaller temp folder
+# --- PATHS ---
+# The release is a folder (PyInstaller one-dir): LevisDownloader.exe plus _internal\ with Python, the UI
+# ("web") and aria2c. Nothing is unpacked to a temp folder on start, and an update just copies new files in.
+IS_FROZEN = bool(getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS'))
+if IS_FROZEN:
+    UI_DIR = sys._MEIPASS  # the _internal folder next to the exe
+    APP_FOLDER = os.path.dirname(os.path.abspath(sys.executable))
 else:
     UI_DIR = os.path.dirname(os.path.abspath(__file__))
+    APP_FOLDER = UI_DIR
 
-DIST_DIR = os.path.join(UI_DIR, "dist")
+# build.bat copies the built UI into app_backend\web ("dist" is PyInstaller's own output folder name)
+DIST_DIR = os.path.join(UI_DIR, "web")
+if not os.path.isdir(DIST_DIR) and os.path.isdir(os.path.join(UI_DIR, "dist")):
+    DIST_DIR = os.path.join(UI_DIR, "dist")  # older local setups
 
 APPDATA_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "LeviDownloader")
 TOOLS_DIR = os.path.join(APPDATA_DIR, "tools")
@@ -234,10 +243,13 @@ def check_all_updates_worker():
         "checked": True
     }
 
-def initialize_assets():
+def initialize_assets(report=None):
+    """Puts yt-dlp, FFmpeg/FFprobe and aria2c into %APPDATA%\\LeviDownloader\\tools: copies the ones that ship
+    with the app (only aria2c) and downloads the rest from GitHub, SHA-256-checked. report(step, percent)."""
+    report = report or (lambda step, percent=None: None)
     if not os.path.exists(TOOLS_DIR):
         os.makedirs(TOOLS_DIR)
-    
+
     executables = ["yt-dlp.exe", "ffmpeg.exe", "ffprobe.exe", "aria2c.exe"]
     
     # 1. Check if embedded/local tools exist and copy
@@ -277,7 +289,9 @@ def initialize_assets():
     if not os.path.exists(target_ytdlp):
         try:
             app_logs.append("Fetching yt-dlp core binary...")
-            download_verified("yt-dlp/yt-dlp", "yt-dlp.exe", target_ytdlp)
+            report("Downloading yt-dlp", 0)
+            download_verified("yt-dlp/yt-dlp", "yt-dlp.exe", target_ytdlp,
+                              progress=lambda done, total: report("Downloading yt-dlp", done * 100 // total if total else None))
             app_logs.append("yt-dlp engine downloaded and verified (SHA-256).")
         except Exception as e:
             app_logs.append(f"Error downloading yt-dlp: {e}")
@@ -290,7 +304,10 @@ def initialize_assets():
             # Streamed to disk (the archive is ~200 MB) and checked before anything is extracted
             zip_path = os.path.join(TOOLS_DIR, "_ffmpeg_download.zip")
             try:
-                download_verified("yt-dlp/FFmpeg-Builds", "ffmpeg-master-latest-win64-gpl.zip", zip_path)
+                report("Downloading FFmpeg", 0)
+                download_verified("yt-dlp/FFmpeg-Builds", "ffmpeg-master-latest-win64-gpl.zip", zip_path,
+                                  progress=lambda done, total: report("Downloading FFmpeg", done * 100 // total if total else None))
+                report("Unpacking FFmpeg", None)
                 with zipfile.ZipFile(zip_path) as z:
                     for name in z.namelist():
                         base = os.path.basename(name)
@@ -342,9 +359,11 @@ def github_release_asset(repo, name):
     return asset["browser_download_url"], expected
 
 
-def download_verified(repo, name, dest):
-    """Downloads a release asset to `dest` only if its SHA-256 matches; otherwise nothing is installed."""
-    url, expected = github_release_asset(repo, name)
+def download_verified(repo, name, dest, progress=None, url=None, expected=None):
+    """Downloads a release asset to `dest` only if its SHA-256 matches; otherwise nothing is installed.
+    progress(done_bytes, total_bytes) is called while it downloads. url/expected skip the lookup."""
+    if url is None:
+        url, expected = github_release_asset(repo, name)
     if not expected:
         raise RuntimeError(f"no SHA-256 is published for {name}, so it was not installed")
     part = dest + ".part"
@@ -352,18 +371,231 @@ def download_verified(repo, name, dest):
     try:
         req = urllib.request.Request(url, headers={'User-Agent': 'LevisDownloader'})
         with urllib.request.urlopen(req, timeout=60) as resp, open(part, 'wb') as out:
+            total = int(resp.headers.get('Content-Length') or 0)
+            done = 0
             while True:
                 chunk = resp.read(1024 * 1024)
                 if not chunk:
                     break
                 sha.update(chunk)
                 out.write(chunk)
+                done += len(chunk)
+                if progress:
+                    progress(done, total)
         if sha.hexdigest() != expected:
             raise RuntimeError(f"{name} failed the SHA-256 check (download damaged or tampered with), so it was not installed")
         os.replace(part, dest)
     finally:
         if os.path.exists(part):
             os.remove(part)
+
+
+# --- FIRST-RUN SETUP: in the background, so the window opens right away and shows the progress ---
+setup_state = {"state": "working", "step": "Starting", "percent": None, "error": ""}
+_setup_lock = threading.Lock()
+YTDLP_UPDATE_EVERY = 24 * 3600
+
+
+def _report_setup(step, percent=None):
+    setup_state.update(step=step, percent=percent)
+
+
+def setup_ready():
+    return setup_state["state"] == "ready"
+
+
+def hidden_startupinfo():
+    if os.name != 'nt':
+        return None
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    return si
+
+
+def run_setup():
+    """Tools first (downloaded once), then the daily yt-dlp update. Downloads stay blocked until this is done."""
+    if not _setup_lock.acquire(blocking=False):
+        return
+    try:
+        setup_state.update(state="working", step="Checking the download tools", percent=None, error="")
+        initialize_assets(_report_setup)
+        missing = [n for n, p in (("yt-dlp", YTDLP_EXE), ("FFmpeg", FFMPEG_EXE)) if not os.path.exists(p)]
+        if missing:
+            setup_state.update(state="failed", step="", percent=None,
+                               error=f"{' and '.join(missing)} could not be downloaded. Check the internet connection and try again.")
+            return
+        if load_settings().get("autoUpdate", True):
+            _report_setup("Checking yt-dlp for updates")
+            update_ytdlp_if_due()
+        setup_state.update(state="ready", step="", percent=None, error="")
+    except Exception as e:
+        log_error(f"Setup failed: {e!r}\n{traceback.format_exc()}")
+        setup_state.update(state="failed", step="", percent=None, error=f"Setup stopped: {e}")
+    finally:
+        _setup_lock.release()
+
+
+def update_ytdlp_if_due(now=None):
+    """Sites change and break old yt-dlp versions within weeks, so it updates itself once a day. This runs
+    before downloads are allowed, so the exe is never replaced mid-download; yt-dlp -U checks the SHA-256 itself.
+    Returns True when an update check ran."""
+    stamp = os.path.join(TOOLS_DIR, ".ytdlp-update-check")
+    now = now or time.time()
+    try:
+        if now - os.path.getmtime(stamp) < YTDLP_UPDATE_EVERY:
+            return False
+    except OSError:
+        pass
+    try:
+        res = subprocess.run([YTDLP_EXE, "-U"], capture_output=True, text=True, encoding='utf-8', errors='ignore',
+                             timeout=90, startupinfo=hidden_startupinfo())
+        lines = [l.strip() for l in (res.stdout + res.stderr).splitlines() if l.strip()]
+        if lines:
+            app_logs.append(f"yt-dlp: {lines[-1]}")
+        if res.returncode == 0:
+            with open(stamp, 'w') as f:
+                f.write(str(now))
+        else:
+            log_error(f"yt-dlp self-update failed: {lines[-1] if lines else res.returncode}")
+    except Exception as e:
+        log_error(f"yt-dlp self-update failed: {e}")  # offline etc.: tried again next start
+    return True
+
+
+# --- QUIET APP UPDATES: the same recipe as SmartNotes and MacroMaster ---
+# Half a minute after start and then every 6 hours, look at the latest GitHub release. A newer one is
+# downloaded in the background, checked against GitHub's SHA-256 and unpacked. When the window is closed, a
+# hidden script waits for this process to end and copies the new files over the app folder, so the next start
+# is the new version. Nothing is shown; settings and history live in %APPDATA% and aren't touched.
+# Runs from source (python backend.py) never update themselves.
+APP_REPO = "OlfJD/LevisYoutubeDownloader"
+APP_ZIP_NAME = "LevisDownloader-win-x64.zip"
+APP_EXE_NAME = "LevisDownloader.exe"
+UPDATE_ROOT = os.path.join(tempfile.gettempdir(), "LevisDownloader-update")
+UPDATE_FIRST_CHECK = 30
+UPDATE_INTERVAL = 6 * 3600
+staged_update = {}  # {"version": "v1.2.0", "folder": <unpacked app folder>} once one is ready
+_reported_read_only = False
+
+
+def latest_app_release():
+    """(tag, zip url, sha256) of the latest release; the zip is LevisDownloader-win-x64.zip."""
+    headers = {'User-Agent': 'LevisDownloader-Updater', 'Accept': 'application/vnd.github+json'}
+    req = urllib.request.Request(f"https://api.github.com/repos/{APP_REPO}/releases/latest", headers=headers)
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        release = json.loads(resp.read().decode())
+    zip_asset = None
+    for a in release.get("assets", []):
+        name = a.get("name", "")
+        if name == APP_ZIP_NAME or (zip_asset is None and name.lower().endswith(".zip") and "win" in name.lower()):
+            zip_asset = a
+    if not zip_asset:
+        return release.get("tag_name", ""), None, None
+    digest = (zip_asset.get("digest") or "").lower()
+    sha = digest.split(":", 1)[1] if digest.startswith("sha256:") else None
+    return release.get("tag_name", ""), zip_asset.get("browser_download_url"), sha
+
+
+def folder_writable(folder):
+    try:
+        probe = os.path.join(folder, f".write-test-{os.getpid()}")
+        with open(probe, 'w') as f:
+            f.write("")
+        os.remove(probe)
+        return True
+    except OSError:
+        return False
+
+
+def extract_zip_safely(zip_path, dest):
+    """Refuses entries that would land outside dest (absolute paths, '..')."""
+    root = os.path.realpath(dest)
+    with zipfile.ZipFile(zip_path) as z:
+        for member in z.infolist():
+            target = os.path.realpath(os.path.join(root, member.filename))
+            if target != root and not target.startswith(root + os.sep):
+                raise RuntimeError(f"unsafe path in update zip: {member.filename}")
+        z.extractall(root)
+
+
+def stage_app_update():
+    """Downloads, checks and unpacks a newer release. Returns True when one is ready to install."""
+    global _reported_read_only
+    if not IS_FROZEN or staged_update or not load_settings().get("autoUpdate", True):
+        return False
+    tag, url, sha = latest_app_release()
+    if not url or not is_newer_version(tag, CURRENT_VERSION):
+        return False
+    if not folder_writable(APP_FOLDER):  # e.g. under Program Files: the files can't be replaced in place
+        if not _reported_read_only:
+            log_error(f"{tag} is available, but {APP_FOLDER} is read-only; download it by hand.")
+            _reported_read_only = True
+        return False
+    shutil.rmtree(UPDATE_ROOT, ignore_errors=True)
+    os.makedirs(UPDATE_ROOT, exist_ok=True)
+    zip_path = os.path.join(UPDATE_ROOT, "update.zip")
+    download_verified(None, APP_ZIP_NAME, zip_path, url=url, expected=sha)  # no published SHA-256: not installed
+    files = os.path.join(UPDATE_ROOT, "files")
+    extract_zip_safely(zip_path, files)
+    os.remove(zip_path)
+    exes = [os.path.join(r, APP_EXE_NAME) for r, _d, f in os.walk(files) if APP_EXE_NAME in f]
+    if not exes:
+        raise RuntimeError(f"the {tag} zip has no {APP_EXE_NAME}")
+    staged_update.update(version=tag, folder=os.path.dirname(min(exes, key=len)))
+    return True
+
+
+def app_update_loop():
+    time.sleep(UPDATE_FIRST_CHECK)
+    while not staged_update:
+        try:
+            stage_app_update()
+        except Exception as e:
+            log_error(f"App update check failed, trying again later: {e}")  # offline, rate-limited ...
+        if staged_update:
+            return
+        time.sleep(UPDATE_INTERVAL)
+
+
+def build_update_script(pid, new_files, app_dir, update_root):
+    """Waits (up to ~30 s) for the app to exit, copies the new files in, removes the download, deletes itself.
+    No console input is available to it, so it waits with ping (timeout needs one) and feeds xcopy from nul."""
+    return "\r\n".join([
+        "@echo off",
+        "chcp 65001 >nul",
+        "set /a tries=0",
+        ":wait",
+        f'tasklist /FI "PID eq {pid}" 2>nul | find "{pid}" >nul',
+        "if errorlevel 1 goto copy",
+        "set /a tries+=1",
+        "if %tries% geq 30 (",
+        f"    taskkill /F /PID {pid} >nul 2>&1",
+        "    ping -n 2 127.0.0.1 >nul",
+        "    goto copy",
+        ")",
+        "ping -n 2 127.0.0.1 >nul",
+        "goto wait",
+        ":copy",
+        f'xcopy /Y /E /I /Q /R "{new_files}\\*" "{app_dir}\\" <nul >nul',
+        f'rmdir /s /q "{update_root}" >nul 2>&1',
+        '(goto) 2>nul & del "%~f0"',
+        "",
+    ])
+
+
+def install_staged_update_on_exit(pid=None):
+    """Called after the window closed. Returns True when the hidden installer was started."""
+    if not staged_update:
+        return False
+    pid = pid or os.getpid()
+    script = os.path.join(tempfile.gettempdir(), f"LevisDownloader-update-{pid}.cmd")
+    with open(script, 'w', encoding='utf-8', newline='') as f:
+        f.write(build_update_script(pid, staged_update["folder"], APP_FOLDER, UPDATE_ROOT))
+    # A hidden console of its own (CREATE_NO_WINDOW): it keeps running after this process ends
+    flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+    subprocess.Popen(["cmd.exe", "/c", script], creationflags=flags, close_fds=True, cwd=tempfile.gettempdir(),
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return True
 
 BROWSER_LABELS = {"chrome": "Chrome", "edge": "Edge", "brave": "Brave", "firefox": "Firefox",
                   "vivaldi": "Vivaldi", "opera": "Opera", "operagx": "Opera GX"}
@@ -580,7 +812,8 @@ SETTING_CHOICES = {
     "gifDither": {"bayer", "sierra", "floyd", "none"},
     "gifMaxFileSize": {"none", "8M", "15M", "25M", "50M"},
 }
-SETTING_BOOLS = {"playlistMode", "sponsorBlock", "embedMetadata", "turboMode", "splitChapters", "gifAudioLoop"}
+SETTING_BOOLS = {"playlistMode", "sponsorBlock", "embedMetadata", "turboMode", "splitChapters", "gifAudioLoop",
+                 "simpleMode", "autoUpdate"}
 SETTING_TEXT_MAX = {"twitchToken": 4096, "downloadDir": 1024}
 
 
@@ -892,6 +1125,18 @@ def get_history():
 @app.route('/api/logs', methods=['GET'])
 def get_logs():
     return jsonify(app_logs)
+
+@app.route('/api/setup_status', methods=['GET'])
+def api_setup_status():
+    return jsonify(setup_state)
+
+@app.route('/api/setup_retry', methods=['POST'])
+def api_setup_retry():
+    if setup_state["state"] == "failed":
+        threading.Thread(target=run_setup, daemon=True).start()
+    return jsonify({"success": True})
+
+SETUP_NOT_READY = "Still setting up the download tools. Try again in a moment."
 
 @app.route('/api/change_folder', methods=['POST'])
 def api_change_folder():
@@ -1220,6 +1465,8 @@ def api_download_file(filename):
 @app.route('/api/record_live', methods=['POST'])
 def api_record_live():
     global live_recording_state, live_process
+    if not setup_ready():
+        return jsonify({"success": False, "error": SETUP_NOT_READY})
     data = request.get_json(silent=True) or {}
     url = str(data.get('url', '')).strip()
     quality = data.get('quality', 'Best')
@@ -1598,6 +1845,8 @@ def resolve_input_file(path):
 
 @app.route('/api/download', methods=['POST'])
 def api_download():
+    if not setup_ready():
+        return jsonify({"success": False, "error": SETUP_NOT_READY})
     data = request.get_json(silent=True) or {}
     url = str(data.get('url', '')).strip()
     if not url:
@@ -1614,6 +1863,8 @@ def api_download():
 
 @app.route('/api/convert_local', methods=['POST'])
 def api_convert_local():
+    if not setup_ready():
+        return jsonify({"success": False, "error": SETUP_NOT_READY})
     data = request.get_json(silent=True) or {}
     input_file = resolve_input_file(str(data.get('filePath', '')))
     if not input_file:
@@ -2145,9 +2396,10 @@ def start_flask():
 if __name__ == '__main__':
     if not claim_single_instance():
         sys.exit(0)  # the running copy was asked to show its window
-    initialize_assets()
     configure_webview_permissions()
-    threading.Thread(target=check_all_updates_worker, daemon=True).start()
+    # Tools are set up in the background: the window opens right away and shows the progress
+    threading.Thread(target=run_setup, daemon=True).start()
+    threading.Thread(target=app_update_loop, daemon=True).start()
     threading.Thread(target=start_flask, daemon=True).start()
     
     window = webview.create_window(
@@ -2162,3 +2414,7 @@ if __name__ == '__main__':
     )
     webview.start()
     stop_running_jobs()
+    try:
+        install_staged_update_on_exit()  # a downloaded new version is copied in once this process has ended
+    except Exception as e:
+        log_error(f"Installing the downloaded update failed: {e}")

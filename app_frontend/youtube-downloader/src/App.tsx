@@ -50,7 +50,7 @@ function Toggle({ on, onChange, accent, disabled, label }: { on: boolean; onChan
 
 function SettingRow({ icon, label, hint, children }: { icon?: React.ReactNode; label: string; hint?: string; children: React.ReactNode }) {
   return (
-    <div className="flex items-center justify-between gap-4 py-3 border-b border-white/[0.06] last:border-b-0">
+    <div className="flex items-center justify-between gap-4 py-2 border-b border-white/[0.06] last:border-b-0">
       <div className="flex items-start gap-2.5 min-w-0">
         {icon && <span className="mt-0.5 shrink-0 text-gray-400">{icon}</span>}
         <div className="min-w-0">
@@ -318,6 +318,9 @@ export default function App() {
   const [maxFileSize, setMaxFileSize] = useState('none');
   const [turboMode, setTurboMode] = useState(true);
   const [splitChapters, setSplitChapters] = useState(false);
+  // Simple mode (default on): just the downloader. Off: Live recorder, GIF studio and the extra download options.
+  const [simpleMode, setSimpleMode] = useState(true);
+  const [autoUpdate, setAutoUpdate] = useState(true);
   const [downloadFolder, setDownloadFolder] = useState('');
   const [twitchToken, setTwitchToken] = useState('');
   const [cookieStatus, setCookieStatus] = useState<{
@@ -332,6 +335,7 @@ export default function App() {
 
   // Update Status State
   const [updateAvailable, setUpdateAvailable] = useState(false);
+  const [setup, setSetup] = useState<{ state: string; step: string; percent: number | null; error: string } | null>(null);
   const [updateInfo, setUpdateInfo] = useState<{
     update_available: boolean;
     ytdlp_update: boolean;
@@ -415,31 +419,16 @@ export default function App() {
   };
 
   useEffect(() => {
-    let attempts = 0;
-    const initialCheck = async () => {
-      try {
-        const res = await fetch('/api/check_updates');
-        const data = await res.json();
-        if (data && data.checked) {
-          setUpdateInfo(data);
-          setUpdateAvailable(Boolean(data.update_available));
-          if (data.update_available) {
-            setShowUpdatePopup(true);
-          } else {
-            setShowUpdatePopup(false);
-          }
-        } else if (attempts < 5) {
-          attempts++;
-          setTimeout(initialCheck, 1500);
-        }
-      } catch (e) {
-        if (attempts < 5) {
-          attempts++;
-          setTimeout(initialCheck, 2000);
-        }
-      }
+    // First start: the tools are downloaded in the background; poll the progress until they're ready
+    let timer: number | undefined;
+    const poll = () => {
+      fetch('/api/setup_status').then(r => r.json()).then(d => {
+        setSetup(d);
+        if (d?.state !== 'ready') timer = window.setTimeout(poll, d?.state === 'failed' ? 3000 : 700);
+      }).catch(() => { timer = window.setTimeout(poll, 1500); });
     };
-    initialCheck();
+    poll();
+    return () => window.clearTimeout(timer);
   }, []);
 
   useEffect(() => {
@@ -459,6 +448,8 @@ export default function App() {
         if (d.gifMaxFileSize) setGifMaxFileSize(d.gifMaxFileSize);
         if (d.turboMode !== undefined) setTurboMode(d.turboMode);
         if (d.splitChapters !== undefined) setSplitChapters(d.splitChapters);
+        if (d.simpleMode !== undefined) setSimpleMode(d.simpleMode);
+        if (d.autoUpdate !== undefined) setAutoUpdate(d.autoUpdate);
         if (d.downloadDir) setDownloadFolder(d.downloadDir);
         if (d.twitchToken) setTwitchToken(d.twitchToken);
       })
@@ -486,6 +477,8 @@ export default function App() {
   const handleGifMaxFileSizeChange = (m: string) => { setGifMaxFileSize(m); saveSettings({ gifMaxFileSize: m }); };
   const handleTurboModeChange = (t: boolean) => { setTurboMode(t); saveSettings({ turboMode: t }); };
   const handleSplitChaptersChange = (sc: boolean) => { setSplitChapters(sc); saveSettings({ splitChapters: sc }); };
+  const handleSimpleModeChange = (v: boolean) => { setSimpleMode(v); saveSettings({ simpleMode: v }); if (v) setActiveSection('downloader'); };
+  const handleAutoUpdateChange = (v: boolean) => { setAutoUpdate(v); saveSettings({ autoUpdate: v }); };
 
   // View switches (3-Screen Glide Navigation)
   const handleSwitchToLiveDvr = () => {
@@ -680,6 +673,7 @@ export default function App() {
                   splitChapters={splitChapters}
                   setSplitChapters={handleSplitChaptersChange}
                   onShareFile={handleOpenShareModal}
+                  simpleMode={simpleMode}
                 />
               </motion.div>
             )}
@@ -781,6 +775,10 @@ export default function App() {
                   setTurboMode={handleTurboModeChange}
                   splitChapters={splitChapters}
                   setSplitChapters={handleSplitChaptersChange}
+                  simpleMode={simpleMode}
+                  setSimpleMode={handleSimpleModeChange}
+                  autoUpdate={autoUpdate}
+                  setAutoUpdate={handleAutoUpdateChange}
                   gifFps={gifFps}
                   setGifFps={handleGifFpsChange}
                   gifScale={gifScale}
@@ -871,35 +869,28 @@ export default function App() {
 
         {/* Notices, stacked at the bottom centre between the Settings and Log buttons */}
         <div className="absolute bottom-6 left-1/2 -translate-x-1/2 z-50 flex flex-col gap-3 items-center pointer-events-none">
-        {/* Update available */}
+        {/* First-start setup: downloading yt-dlp / FFmpeg, or what went wrong */}
         <AnimatePresence>
-          {updateAvailable && showUpdatePopup && activeView === 'main' && (
+          {setup && setup.state !== 'ready' && activeView === 'main' && (
             <Toast
-              tone="notice" title="Update available" onClose={() => setShowUpdatePopup(false)}
-              actions={<>
-                {(updateInfo?.ytdlp_update || !updateInfo?.app_update) && (
-                  <button onClick={() => { setShowUpdatePopup(false); handleUpdate(); }} className={`${buttonPrimary} flex-1`} style={{ backgroundColor: theme.accent }}>
-                    <RefreshCcw size={14} /><span>Update yt-dlp</span>
-                  </button>
-                )}
-                {updateInfo?.app_update && (
-                  <button
-                    onClick={() => { setShowUpdatePopup(false); fetch('/api/open_release', { method: 'POST' }).catch(() => {}); }}
-                    className={updateInfo?.ytdlp_update ? `${buttonSecondary} flex-1` : `${buttonPrimary} flex-1`}
-                    style={updateInfo?.ytdlp_update ? undefined : { backgroundColor: theme.accent }}
-                    title="Opens the release page in your browser"
-                  >
-                    New app version
-                  </button>
-                )}
-              </>}
+              tone={setup.state === 'failed' ? 'error' : 'notice'}
+              title={setup.state === 'failed' ? 'Setup failed' : 'Getting ready'}
+              onClose={() => setSetup({ ...setup, state: 'ready' })}
+              actions={setup.state === 'failed' ? (
+                <button onClick={() => { fetch('/api/setup_retry', { method: 'POST' }).catch(() => {}); setSetup({ state: 'working', step: 'Trying again', percent: null, error: '' }); }} className={`${buttonPrimary} flex-1`} style={{ backgroundColor: theme.accent }}>
+                  <RefreshCcw size={14} /><span>Try again</span>
+                </button>
+              ) : undefined}
             >
-              {updateInfo?.ytdlp_update || updateInfo?.app_update ? (
-                <div className="flex flex-col gap-0.5">
-                  {updateInfo?.ytdlp_update && <span>yt-dlp {updateInfo.ytdlp_current} → <strong className="text-white">{updateInfo.ytdlp_latest}</strong></span>}
-                  {updateInfo?.app_update && <span>Levi's Downloader {updateInfo.app_current} → <strong className="text-white">{updateInfo.app_latest}</strong></span>}
+              {setup.state === 'failed' ? setup.error : (
+                <div className="flex flex-col gap-2">
+                  <span>{setup.step}{setup.percent != null ? ` · ${setup.percent}%` : '…'}</span>
+                  <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                    <div className={`h-full rounded-full ${setup.percent == null ? 'w-1/3 animate-pulse' : ''}`} style={{ backgroundColor: theme.accent, width: setup.percent != null ? `${setup.percent}%` : undefined }} />
+                  </div>
+                  <span className="text-[12px] text-gray-400">Only on the first start: the download tools (about 230 MB) are fetched and checked.</span>
                 </div>
-              ) : (updateInfo?.message || "A newer version is available.")}
+              )}
             </Toast>
           )}
         </AnimatePresence>
@@ -960,7 +951,7 @@ function MainView({
   url, setUrl, theme, playlistMode, setPlaylistMode, setActiveView, handleSwitchToGif, handleSwitchToLiveDvr,
   startRealDownload, isDownloading, setIsDownloading, changeDownloadFolder, handleUpdate, 
   setDownloadError, authErrorDetected, setAuthErrorDetected, customName, setCustomName, fetchHistory, updateAvailable, updateInfo, 
-  showUpdatePopup, setShowUpdatePopup, splitChapters, setSplitChapters, onShareFile
+  showUpdatePopup, setShowUpdatePopup, splitChapters, setSplitChapters, onShareFile, simpleMode
 }: any) {
   const [progress, setProgress] = useState(0);
   const [downloadTitle, setDownloadTitle] = useState('Preparing...');
@@ -1033,8 +1024,10 @@ function MainView({
   return (
     <div className="w-[1050px] h-[580px] flex justify-center items-center relative">
       
-      <SideNavButton side="left" label="Live" title="Live recorder" accent={theme.liveAccent} onClick={handleSwitchToLiveDvr} />
-      <SideNavButton side="right" label="GIF" title="GIF studio" accent={theme.gifAccent} onClick={handleSwitchToGif} />
+      {!simpleMode && (<>
+        <SideNavButton side="left" label="Live" title="Live recorder" accent={theme.liveAccent} onClick={handleSwitchToLiveDvr} />
+        <SideNavButton side="right" label="GIF" title="GIF studio" accent={theme.gifAccent} onClick={handleSwitchToGif} />
+      </>)}
 
       <motion.div layout className="w-full max-w-[800px] flex flex-col items-center relative gap-8 my-auto">
         {/* Input Area with Inline Stop Button */}
@@ -1139,16 +1132,6 @@ function MainView({
                 {b.icon}<span>{b.label}</span>
               </button>
             ))}
-            <button onClick={handleUpdate} title={updateAvailable ? 'An update is available' : 'Check for updates'} className="w-[180px] gap-2.5 font-bold py-[11px] rounded-control flex items-center justify-center transition-all active:translate-y-[4px] text-[15px] uppercase tracking-widest whitespace-nowrap relative border" style={{ backgroundColor: updateAvailable ? `${theme.accent}2b` : theme.btnDarkBg, borderColor: updateAvailable ? `${theme.accent}80` : 'rgba(255,255,255,0.05)', color: theme.btnDarkText, boxShadow: `inset 0 1px 0 rgba(255,255,255,0.15), 0 5px 0 ${theme.btnDarkBorder}, 0 8px 10px rgba(0,0,0,0.15)` }}>
-              {updateAvailable && (
-                <span className="absolute top-2 right-2 flex h-2.5 w-2.5">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
-                  <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-amber-500"></span>
-                </span>
-              )}
-              <RefreshCcw size={18} className={updateAvailable ? "text-amber-400 animate-spin-slow" : ""} />
-              <span>{updateAvailable ? "Update!" : "Update"}</span>
-            </button>
           </div>
         </motion.div>
       </motion.div>
@@ -1791,6 +1774,8 @@ function SettingsView({
   videoCodec, setVideoCodec,
   turboMode, setTurboMode,
   splitChapters, setSplitChapters,
+  simpleMode, setSimpleMode,
+  autoUpdate, setAutoUpdate,
   gifFps, setGifFps, 
   gifScale, setGifScale, 
   gifDither, setGifDither, 
@@ -1985,15 +1970,21 @@ function SettingsView({
             </div>
           ) : (
             <div className="flex flex-col">
+              <SettingRow icon={<Sparkles size={16} />} label="Simple mode" hint={simpleMode ? 'Just the downloader. Off: Live, GIF studio, more options' : 'Showing Live, GIF studio and all options'}>
+                <Toggle on={simpleMode} onChange={setSimpleMode} accent={accentColor} label="Simple mode" />
+              </SettingRow>
               <SettingRow label="Video quality">
                 <CustomDropdown value={quality} options={qualityOptions} onChange={setQuality} theme={theme} size="sm" accentColor={accentColor} minWidth={170} />
               </SettingRow>
-              <SettingRow label="Video codec">
-                <CustomDropdown value={videoCodec} options={codecOptions} onChange={setVideoCodec} theme={theme} size="sm" accentColor={accentColor} minWidth={170} />
-              </SettingRow>
+              {!simpleMode && (
+                <SettingRow label="Video codec">
+                  <CustomDropdown value={videoCodec} options={codecOptions} onChange={setVideoCodec} theme={theme} size="sm" accentColor={accentColor} minWidth={170} />
+                </SettingRow>
+              )}
               <SettingRow icon={<ListVideo size={16} />} label="Whole playlists" hint="A playlist link downloads every video in it">
                 <Toggle on={playlistMode} onChange={setPlaylistMode} accent={accentColor} label="Whole playlists" />
               </SettingRow>
+              {!simpleMode && (<>
               <SettingRow icon={<Zap size={16} />} label="Turbo downloads" hint="16 parallel parts, falls back automatically">
                 <Toggle on={turboMode} onChange={setTurboMode} accent={accentColor} label="Turbo downloads" />
               </SettingRow>
@@ -2003,6 +1994,7 @@ function SettingsView({
               <SettingRow icon={<Shield size={16} />} label="Skip sponsor segments" hint="Cuts sponsors, intros and outros (SponsorBlock)">
                 <Toggle on={sponsorBlock} onChange={setSponsorBlock} accent={accentColor} label="Skip sponsor segments" />
               </SettingRow>
+              </>)}
             </div>
           )}
         </div>
@@ -2150,8 +2142,12 @@ function SettingsView({
                 </div>
               )}
             </div>
-            <div className="text-[11px] font-mono text-center text-gray-500 pt-3 mt-3 border-t border-white/[0.06]">
-              Levi's Downloader · v1.1.0-dev
+            <div className="flex items-center justify-between gap-3 pt-3 mt-3 border-t border-white/[0.06]">
+              <span className="text-[11px] font-mono text-gray-500">Levi's Downloader · v1.1.0-dev</span>
+              <span className="flex items-center gap-2 text-[12px] text-gray-400" title="New versions of the app and yt-dlp install quietly when you close the app">
+                Automatic updates
+                <Toggle on={autoUpdate} onChange={setAutoUpdate} accent={accentColor} label="Automatic updates" />
+              </span>
             </div>
           </>
         )}
