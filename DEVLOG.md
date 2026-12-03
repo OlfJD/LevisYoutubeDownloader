@@ -84,7 +84,7 @@ All future releases and updates for this project **MUST** adhere to the **Semant
 
 ## 📜 Release History & Changelog
 
-### **v1.1.0-dev** (2026-11-27) - *One codebase, Simple mode, folder build, quiet updates*
+### **v1.1.0** (2026-11-27) - *One codebase, Simple mode, folder build, quiet updates*
 - **One codebase**: `main` was merged into `dev` (`-s ours`: everything on main was already covered). From now on `dev` is where work happens and `main` is the released state; releasing = moving `main` forward to `dev`.
 - **Simple mode** (Settings, on by default): just the downloader (link, MP3 / MP4 / WAV, quality, playlists). Off brings back the Live recorder, the GIF studio and the extra download options. Stored as `simpleMode`.
 - **Folder build instead of one exe** (`app_backend/LevisDownloader.spec`, PyInstaller one-dir): `LevisDownloader.exe` + `_internal\`. Nothing is unpacked to a temp folder on every start. The zip is always `release\LevisDownloader-win-x64.zip` (~12 MB), so `releases/latest/download/LevisDownloader-win-x64.zip` never goes stale.

@@ -50,7 +50,7 @@ USER_DOWNLOADS = os.path.join(os.path.expanduser("~"), "Downloads")
 COOKIES_NEW = os.path.join(USER_DOWNLOADS, "youtube.com_cookies.txt")
 
 # Hardcoded Local Version for GitHub Checks (Dev Branch Pro Edition)
-CURRENT_VERSION = "v1.1.0-dev"
+CURRENT_VERSION = "v1.1.0"
 
 # Cached Update Status
 cached_update_info = {

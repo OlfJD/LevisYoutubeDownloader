@@ -2143,7 +2143,7 @@ function SettingsView({
               )}
             </div>
             <div className="flex items-center justify-between gap-3 pt-3 mt-3 border-t border-white/[0.06]">
-              <span className="text-[11px] font-mono text-gray-500">Levi's Downloader · v1.1.0-dev</span>
+              <span className="text-[11px] font-mono text-gray-500">Levi's Downloader · v1.1.0</span>
               <span className="flex items-center gap-2 text-[12px] text-gray-400" title="New versions of the app and yt-dlp install quietly when you close the app">
                 Automatic updates
                 <Toggle on={autoUpdate} onChange={setAutoUpdate} accent={accentColor} label="Automatic updates" />

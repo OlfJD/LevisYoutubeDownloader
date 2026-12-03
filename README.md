@@ -1,56 +1,60 @@
 <div align="center">
 
-# 🎬 Levi's YouTube Downloader
+<img src="docs/icon.png" width="88" alt="Levi's Downloader icon">
 
-**A Modern, High-Speed YouTube & Media Downloader with Instant Format Conversion**
+# Levi's Downloader
 
-[![Download Latest Release](https://img.shields.io/badge/Download-Latest_Release_(Windows)-F43F5E?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/OlfJD/LevisYoutubeDownloader/releases/latest/download/LevisYoutubeDownloader-v1.0.4-win-x64.zip)
-[![GitHub Release](https://img.shields.io/github/v/release/OlfJD/LevisYoutubeDownloader?style=for-the-badge&color=10B981)](https://github.com/OlfJD/LevisYoutubeDownloader/releases/latest)
-[![Platform](https://img.shields.io/badge/Platform-Windows_10_%2F_11-3B82F6?style=for-the-badge&logo=windows)](https://github.com/OlfJD/LevisYoutubeDownloader)
+Save videos and music from YouTube and almost any other site as MP4, MP3 or WAV.\
+Paste a link, click a format, done. No ads, no account.
 
-### 📥 [👉 Click Here to Download Levi's YouTube Downloader (.zip)](https://github.com/OlfJD/LevisYoutubeDownloader/releases/latest/download/LevisYoutubeDownloader-v1.0.4-win-x64.zip)
+[**Download Levi's Downloader (.zip)**](https://github.com/OlfJD/LevisYoutubeDownloader/releases/latest/download/LevisDownloader-win-x64.zip)
 
-*(Standalone portable Windows application — pre-bundled with download engine & converters)*
+<br>
+
+<img src="docs/images/main.png" width="800" alt="Levi's Downloader: a link field with MP3, MP4 and WAV buttons">
 
 </div>
 
----
+## How it works
 
-## ⚡ Quick Start for Users
+- **Extract the zip anywhere and run `LevisDownloader.exe`.** On the first start it fetches its download tools (yt-dlp and FFmpeg, about 230 MB) and checks them; a small card shows the progress.
+- **Paste a link and click MP3, MP4 or WAV.** Files go to your Downloads folder. *Folder* picks another one, *Rename* sets the name of the next file.
+- **Playlist links** ask whether you want the whole playlist or just that video.
+- **Updates install themselves**: a new version of the app when you close it, yt-dlp once a day. Nothing pops up.
 
-1. **[Download Levi's YouTube Downloader (.zip)](https://github.com/OlfJD/LevisYoutubeDownloader/releases/latest/download/LevisYoutubeDownloader-v1.0.4-win-x64.zip)**.
-2. **Extract** the ZIP archive.
-3. Run **`LevisYoutubeDownloader.exe`**.
-4. Paste any YouTube/media URL, pick your desired format (MP4, MP3, etc.) and quality, and click **Download**!
-5. Use the in-app **Update Tool** button at any time to automatically fetch core downloader and engine updates.
+## Features
 
----
+- **Simple mode** (on by default) keeps it to the downloader. Turn it off in Settings for:
+  - **Live recorder**: record a YouTube Live or Twitch stream, from the beginning if the site allows it, saved as MP4 when you stop.
+  - **GIF studio**: a GIF or a looping MP4 from a link, a downloaded video or a file on your PC. Trim, crop (also 9:16 with blurred sides for Reels and Shorts), speed, boomerang and captions.
+  - **More download options**: H.264 or AV1, Turbo downloads (16 parallel parts), one file per chapter for albums and DJ sets, and skipping sponsor segments (SponsorBlock).
+- **Quality** from 480p up to whatever the video has (4K and more).
+- **Members-only, age-restricted videos and Twitch sub VODs**: copy your YouTube login from your browser, import a `cookies.txt`, or paste your Twitch token (Settings > Sign-in). Only youtube.com cookies are kept.
+- **Send to your phone**: a QR code from the download history; your phone fetches the file over your Wi-Fi.
+- **Checked downloads**: the tools and every update are checked against the SHA-256 that GitHub publishes before anything is installed.
 
-## ✨ Features
+## Coming from v1.0.4 or older?
 
-- **High-Speed Downloads**: Powered by `yt-dlp` and `ffmpeg` for maximum bandwidth utilization and clean remuxing.
-- **Audio & Video Formats**: Support for MP4, MP3, best video/audio streams, custom qualities, and playlist batch downloads.
-- **Built-in Auto-Updater**:
-  - One-click update check for both the `yt-dlp` core download engine and the GUI application from GitHub releases.
-- **Sleek Translucent Dark Interface**: Built with React, Tailwind CSS, and Lucide vector icons.
-- **History & Queue**: Track completed downloads and manage your queue in real time.
-- **Theme Editor**: Custom styling and accent configurations.
+Those versions can't update themselves. Download the zip above once; from then on updates are automatic. Your settings and history are kept.
 
----
+## Where are my files?
 
-## 🛠️ Developer Setup & Architecture
+Downloads go to your Downloads folder, or the one you picked. Settings, history, the download tools and `errors.log` are in `%AppData%\LeviDownloader`.
 
-- **Backend** (`app_backend/`): Python webview/FastAPI service managing process lifecycle, downloads, format conversion, and settings.
-- **Frontend** (`app_frontend/youtube-downloader/`): React + TypeScript + Tailwind CSS UI running on Vite.
+## Requirements
 
-### Running from Source
+Windows 10 or 11 (64-bit) with WebView2, which current Windows already includes. Internet on the first start.
+
+Only download what you have the right to, and respect the sites' terms.
+
+## Building
+
 ```bash
-# Frontend
-cd app_frontend/youtube-downloader
-npm install
-npm run dev
-
-# Backend
-cd app_backend
-python backend.py
+git clone https://github.com/OlfJD/LevisYoutubeDownloader.git
+cd LevisYoutubeDownloader
+start.bat
 ```
+
+Needs Python 3.8+ (`pip install flask pywebview`) and Node.js. `start.bat` runs it from source, `build.bat` builds `release\LevisDownloader-win-x64.zip`. Tests: `python -m unittest discover -s app_backend/tests` (they never touch your real files). To release, bump `CURRENT_VERSION` in `app_backend/backend.py`, run `build.bat` and attach the zip to a release tagged `v<version>`; installed copies pick it up on their own. Development notes are in [DEVLOG.md](DEVLOG.md).
+
+Built on [yt-dlp](https://github.com/yt-dlp/yt-dlp), [FFmpeg](https://ffmpeg.org) and [aria2](https://github.com/aria2/aria2).
